@@ -7,8 +7,9 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from svgforge import __version__
+from svgforge import __version__, runlog
 from svgforge.route import route
 
 from . import ROOT
@@ -72,6 +73,13 @@ class CliTest(unittest.TestCase):
         self.assertEqual(out.returncode, 2)
         self.assertIn("no index at", out.stderr)
 
+    def test_the_run_log_reads_back_a_row_with_a_line_separator_or_half_an_emoji_in_it(self):
+        separators = f"a{chr(0x2028)}b{chr(0x2029)}c{chr(0x85)}d"
+        with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, {"SVGFORGE_RUNLOG": f"{tmp}/log"}):
+            for cmd in (separators, chr(0xD83D), "lint"):
+                runlog.append(cmd, 0.0, "ok")
+            self.assertEqual([row["cmd"] for row in runlog.tail()], [separators, "?", "lint"])
+
 
 class McpTest(unittest.TestCase):
     def ask(self, *msgs):
@@ -98,6 +106,35 @@ class McpTest(unittest.TestCase):
         self.assertIn("pipeline", r[4]["result"]["content"][0]["text"])
         self.assertEqual(r[5]["result"], {})
         self.assertEqual(r[6]["error"]["code"], -32601)
+
+    def test_a_line_that_is_no_request_gets_an_error_and_the_server_goes_on(self):
+        words = f"a{chr(0x2028)}b{chr(0x2029)}c"  # sent as they are, not escaped: only a newline ends a line
+        lines = ["null", "12", "[]", '{"jsonrpc": "2.0", "id": 1, "method": "tools/call"}',
+                 '{"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": "toString"}}',
+                 '{"jsonrpc": "2.0", "id": 3, "method": "toString"}',
+                 '{"jsonrpc": "2.0", "id": 4, "method": "tools/call", "params": {"name": "%s"}}' % words,
+                 '{"jsonrpc": "2.0", "method": "notifications/cancelled", "params": {"requestId": 4}}',
+                 '{"jsonrpc": "2.0", "id": 5, "method": "tools/list"}']
+        out = run(["-m", "svgforge.mcp_server"], stdin="\n".join(lines))
+        replies = [json.loads(x) for x in out.stdout.splitlines()]
+        self.assertEqual([r["id"] for r in replies], [None, None, None, 1, 2, 3, 4, 5], out.stderr)
+        self.assertEqual([r["error"]["code"] for r in replies if "error" in r], [-32600, -32600, -32600, -32601])
+        self.assertTrue(all(replies[i]["result"]["isError"] for i in (3, 4, 6)))
+        self.assertIn(repr(words), replies[6]["result"]["content"][0]["text"])
+        self.assertEqual(len(replies[7]["result"]["tools"]), 5)
+
+    def test_a_line_that_cannot_be_read_does_not_stop_the_server(self):
+        half = json.dumps({"id": 2, "method": "tools/call", "params": {"name": chr(0xD83D)}})  # half an emoji
+        lines = [b'{"id": 1, "method": "initialize", "params": "x"}', b"\xff", b"9" * 5000, b"[" * 100_000,
+                 half.encode(), b'{"id": 3, "method": "ping"}']
+        with tempfile.TemporaryDirectory() as tmp:
+            env = {**os.environ, "PYTHONPATH": str(ROOT / "src"), "SVGFORGE_RUNLOG": f"{tmp}/runs.jsonl"}
+            out = subprocess.run([sys.executable, "-m", "svgforge.mcp_server"], input=b"\n".join(lines),
+                                 capture_output=True, env=env, timeout=120)
+        replies = [json.loads(x) for x in out.stdout.splitlines()]
+        self.assertEqual([r["id"] for r in replies], [1, None, None, None, 2, 3], out.stderr)
+        self.assertEqual([r["error"]["code"] for r in replies if "error" in r], [-32602, -32700, -32700, -32700])
+        self.assertTrue(replies[4]["result"]["isError"])
 
     def test_build_tool_check_mode_writes_nothing(self):
         r = self.ask({"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {

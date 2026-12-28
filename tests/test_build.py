@@ -3,6 +3,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from svgforge import Canvas
 from svgforge.build import EXAMPLES, build, load_figures
 from svgforge.lint import lint, rules_hit
 
@@ -31,6 +32,21 @@ class LintTest(unittest.TestCase):
             with self.subTest(style=style):
                 self.assertEqual(rules_hit(lint("style", svg % style)), ["font-floor"])
         self.assertEqual(lint("style", svg % "font-family:Arial; font-size: 12px"), [])
+
+    def test_single_quotes_do_not_hide_a_problem(self):
+        svg = ("<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 400 100' aria-label=''>"
+               "<text x='40' y='80' font-size='8'>tiny</text></svg>")
+        self.assertEqual(rules_hit(lint("single", svg)), ["font-floor", "alt", "collapsed"])
+
+    def test_the_words_of_a_figure_are_not_read_as_its_attributes(self):
+        c = Canvas(600, 'Why font-size="8" fails')
+        svg = c.render(c.finish(c.header()), 'A figure on font-size="8" and aria-label="", two things the lint fails.')
+        self.assertEqual(lint("words", svg), [])
+
+    def test_a_number_that_cannot_be_read_does_not_stop_the_lint(self):
+        svg = ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1.2.3 200" aria-label="One label.">'
+               '<text x="1.2.3" y="80" font-size="1.2.3">odd</text></svg>')
+        self.assertEqual(lint("odd", svg), [])
 
     def test_missing_alt_text_is_flagged(self):
         alt = "A test figure with one label."
@@ -91,6 +107,12 @@ class BuildTest(unittest.TestCase):
             self.assertEqual(res.stale, ["loop.svg"])
             self.assertFalse(res.ok)
             self.assertEqual((Path(tmp) / "loop.svg").read_text(), "<svg/>")
+
+    def test_a_carriage_return_does_not_leave_a_fresh_build_stale(self):
+        figures = [{"id": "one", "title": "t", "build": lambda: ("a\r\nb\rc", "first line\r\nsecond line")}]
+        with tempfile.TemporaryDirectory() as tmp:
+            build(figures, tmp, "regen")
+            self.assertEqual(build(figures, tmp, "regen", check=True).stale, [])
 
     def test_only_renders_a_subset_and_leaves_the_index(self):
         with tempfile.TemporaryDirectory() as tmp:

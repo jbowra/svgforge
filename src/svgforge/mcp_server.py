@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import sys
 import time
 from pathlib import Path
@@ -102,12 +103,21 @@ def send(msg: dict) -> None:
     sys.stdout.flush()
 
 
-def handle(req: dict) -> dict | None:
-    method, rid = req.get("method"), req.get("id")
-    if rid is None:  # a notification: no reply
+def _is_id(rid: object) -> bool:
+    """A string or a number names a request; null, true, a list or 1e999 does not."""
+    return type(rid) in (str, int) or (type(rid) is float and math.isfinite(rid))
+
+
+def handle(req: object) -> dict | None:
+    if not isinstance(req, dict) or not isinstance(req.get("method"), str) or not _is_id(req.get("id", 0)):
+        return {"jsonrpc": "2.0", "id": None, "error": {"code": -32600, "message": "invalid request"}}
+    if "id" not in req:  # a notification: no reply
         return None
+    method, rid, params = req["method"], req["id"], req.get("params") or {}
+    if not isinstance(params, dict):
+        return {"jsonrpc": "2.0", "id": rid, "error": {"code": -32602, "message": "params must be an object"}}
     if method == "initialize":
-        asked = (req.get("params") or {}).get("protocolVersion")
+        asked = params.get("protocolVersion")
         return {"jsonrpc": "2.0", "id": rid, "result": {
             "protocolVersion": asked if asked in PROTOCOLS else PROTOCOLS[1],
             "capabilities": {"tools": {}},
@@ -117,7 +127,6 @@ def handle(req: dict) -> dict | None:
     if method == "tools/list":
         return {"jsonrpc": "2.0", "id": rid, "result": {"tools": TOOLS}}
     if method == "tools/call":
-        params = req.get("params") or {}
         name, started = params.get("name", ""), time.monotonic()
         try:
             with contextlib.redirect_stdout(sys.stderr):  # stdout carries the protocol; a spec may print
@@ -140,13 +149,12 @@ def main(argv: list[str] | None = None) -> int:
     if "--version" in argv:
         print(f"svgforge-mcp {__version__}")
         return 0
-    for line in sys.stdin:
-        line = line.strip()
-        if not line:
+    for line in sys.stdin.buffer:  # bytes: a line ends at \n only, and a byte that is not UTF-8 spoils one line only
+        if not line.strip():
             continue
         try:
             req = json.loads(line)
-        except json.JSONDecodeError:
+        except (ValueError, RecursionError):  # not JSON, not UTF-8, a number too long, or lists nested too deep
             send({"jsonrpc": "2.0", "id": None, "error": {"code": -32700, "message": "parse error"}})
             continue
         reply = handle(req)
