@@ -32,7 +32,7 @@ def append(cmd: str, started: float, outcome: str, **facts: object) -> None:
            "duration_ms": round((time.monotonic() - started) * 1000), "outcome": outcome, **facts}
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        with path.open("a", encoding="utf-8") as fh:
+        with path.open("a", encoding="utf-8", errors="replace") as fh:  # half an emoji becomes "?", never an error
             fh.write(json.dumps(row, ensure_ascii=False) + "\n")
     except OSError as exc:
         print(f"svgforge: run log not written ({exc})", file=sys.stderr)
@@ -44,7 +44,8 @@ def tail(n: int = 20) -> list[dict]:
     if path is None or not path.exists():
         return []
     rows = []
-    for line in path.read_text(encoding="utf-8").splitlines()[-n:]:
+    lines = path.read_text(encoding="utf-8").rstrip("\n").split("\n")  # splitlines() also cuts a row at U+2028
+    for line in lines[-n:]:
         try:
             rows.append(json.loads(line))
         except ValueError:

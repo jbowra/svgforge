@@ -17,6 +17,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import shlex
 import sys
 from dataclasses import dataclass, field
 from functools import partial
@@ -96,16 +97,16 @@ def load_figures(figures_dir: str | Path) -> list[dict]:
 
 
 def shown(path: str | Path) -> str:
-    """A path as a command should print it: relative to the current folder when it sits inside it. Elsewhere, an
-    absolute path under the home folder starts with ~, so a generated file never names the person who built it."""
-    full = Path(path).resolve()
-    rel = os.path.relpath(full)
-    if not rel.startswith(".."):
-        return rel
-    user = Path(os.path.expanduser("~")).resolve()
-    if Path(path).is_absolute() and full.is_relative_to(user):
-        return "~/" + full.relative_to(user).as_posix()
-    return str(path)
+    """A path as a command should print it, quoted for a shell: relative to the current folder when it sits inside it,
+    else as given. Where it steps down into the home folder, ~ stands for everything up to there, so a generated file
+    never names the person who built it."""
+    rel = os.path.relpath(Path(path).resolve())
+    text = str(path) if rel.startswith("..") else rel
+    home, parts = os.path.realpath(os.path.expanduser("~")), Path(text).parts
+    for i in range(len(parts), 0, -1):  # from the end, so nothing after ~ steps out and back in by name
+        if parts[i - 1] != ".." and os.path.realpath(os.path.join(*parts[:i])) == home:
+            return "~/" + shlex.quote("/".join(parts[i:])) if parts[i:] else "~"
+    return shlex.quote(text)
 
 
 def build(figures: list[dict], out_dir: str | Path, regenerate: str = "", check: bool = False,
@@ -131,7 +132,7 @@ def build(figures: list[dict], out_dir: str | Path, regenerate: str = "", check:
 
 def _emit(path: Path, text: str, check: bool, r: BuildResult) -> None:
     prev = path.read_text(encoding="utf-8") if path.exists() else None
-    if prev == text:
+    if prev == text.replace("\r\n", "\n").replace("\r", "\n"):  # read_text turned every line end into \n
         return
     if check:
         r.stale.append(path.name)
